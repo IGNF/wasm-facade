@@ -177,11 +177,23 @@ export const tsTypeOf = (api: Api, rust: string, types: Record<string, string> =
 
   if (result?.[1]) return tsTypeOf(api, result[1], types);
 
+  // A fixed array of numbers, a tuple (`[f64; 2]`: `[number, number]`), and a list of them
+  const fixed = /^\[(\w+);\s*(\d+)\]$/.exec(ty);
+
+  if (fixed?.[1] && NUMBERS.has(fixed[1])) return `[${Array(Number(fixed[2])).fill('number').join(', ')}]`;
+
+  const fixedList = /^Vec<(\[\w+;\s*\d+\])>$/.exec(ty)?.[1];
+
+  if (fixedList) return `${tsTypeOf(api, fixedList, types)}[]`;
+
   const array = /^(?:\[(\w+)\]|Vec<(\w+)>|Box<\[(\w+)\]>)$/.exec(ty);
   const element = array?.[1] ?? array?.[2] ?? array?.[3];
 
   if (element && TYPED_ARRAYS[element]) return TYPED_ARRAYS[element];
   if (element === 'String') return 'string[]';
+  // A list of records the module returns (`Vec<Place>`)
+  if (element && api.items.some((item) => item.kind === 'struct' && item.name === element && item.api.record))
+    return `${element}[]`;
   if (NUMBERS.has(ty)) return 'number';
   if (ty === 'u64' || ty === 'i64') return 'bigint';
   if (ty === 'bool') return 'boolean';
@@ -217,6 +229,15 @@ export const pyTypeOf = (api: Api, rust: string, types: Record<string, string> =
   const result = /^Result<(.*?), ?\w+>$/.exec(ty);
 
   if (result?.[1]) return pyTypeOf(api, result[1], types);
+
+  // A fixed array of numbers, a tuple (`[f64; 2]`: `[number, number]`), and a list of them
+  const fixed = /^\[(\w+);\s*(\d+)\]$/.exec(ty);
+
+  if (fixed?.[1] && NUMBERS.has(fixed[1])) return `[${Array(Number(fixed[2])).fill('number').join(', ')}]`;
+
+  const fixedList = /^Vec<(\[\w+;\s*\d+\])>$/.exec(ty)?.[1];
+
+  if (fixedList) return `${tsTypeOf(api, fixedList, types)}[]`;
 
   const array = /^(?:\[(\w+)\]|Vec<(\w+)>|Box<\[(\w+)\]>)$/.exec(ty);
   const element = array?.[1] ?? array?.[2] ?? array?.[3];

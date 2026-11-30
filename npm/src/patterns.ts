@@ -312,14 +312,52 @@ export const taken = (api: Api, sig: { name: string; api: Declared['api']; param
       return { record: name, name: lowerFirst(name), fields };
     });
 
-/** The record a function or a method returns, checked (`returns = "<record>"`: a `JsValue` built as one) */
+/** The record a function or a method returns, checked (`returns = "<record>"`: a `JsValue` built as one), or a list
+ * of them (`returns = "<record>[]"`) */
 export const returned = (api: Api, sig: { name: string; api: Declared['api'] }): string | undefined => {
   const name = text(sig.api.returns);
 
-  if (name) structNamed(api, name, ['record'], `${sig.name}'s returns`);
+  if (name) structNamed(api, name.replace(/\[\]$/, ''), ['record'], `${sig.name}'s returns`);
 
   return name;
 };
+
+/** A signature's parameters: those it takes in order, and those marked `option` it takes in one options object, each
+ * at its `default` (a TypeScript literal) when it has one */
+export const optionParams = <P extends { api?: Declared['api'] }>(params: P[]): { positional: P[]; options: P[] } => ({
+  positional: params.filter((p) => !p.api?.option),
+  options: params.filter((p) => p.api?.option),
+});
+
+/** A result crossing flat (`flat`): the module returns numbers (`Vec<f64>`), a record's fields in their order, its
+ * texts joined by the unit separator (`\u001f`) and given by the function `texts` names; `list`: as many records as
+ * the numbers hold, else one record whose last field is a list of points taking the numbers left */
+export interface Flat {
+  record: string;
+  list: boolean;
+  texts: string | undefined;
+}
+
+export const flatOf = (api: Api, sig: { name: string; api: Declared['api'] }): Flat | undefined => {
+  if (!sig.api.flat) return undefined;
+
+  const returns = text(sig.api.returns);
+
+  if (!returns) throw new Error(`wasm-facade: ${sig.name} is flat: it says the record it returns (\`returns\`)`);
+
+  const record = returns.replace(/\[\]$/, '').replace(/ \| undefined$/, '');
+
+  structNamed(api, record, ['record'], `${sig.name}'s returns`);
+
+  return { record, list: returns.endsWith('[]'), texts: text(sig.api.texts) };
+};
+
+/** The declarations of a module loaded apart (`module = "<name>"` on each), or those of none when `name` is not given:
+ * the API a target for that module writes */
+export const moduleApi = (api: Api, name: string | undefined): Api => ({
+  ...api,
+  items: api.items.filter((item) => text(item.api.module) === name),
+});
 
 export interface Setting {
   /** The struct declaring it, and its field */

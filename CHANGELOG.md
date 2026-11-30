@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-30
+
+### Added
+
+- Modules loaded apart: the `typescript` target's `module = "<name>"` writes the declarations with that `module` key
+  only (a target without it, those without one), `load = "path#export"` makes each function `async`, awaiting the
+  module's loader (or `ready = "path#export"`'s module at once when it is loaded), the facade importing the module's
+  types only. A built-in target runs several times under its own tables with `builtin = "typescript"`.
+- Options: a parameter with `option` goes into the last parameter, one options object, each at its `default` (a
+  TypeScript literal), for functions and methods alike. A parameter's `ts` types it.
+- Lists of records: `returns = "<Record>[]"`, each element checked (`checkedList`); `Vec<Record>` is `Record[]`.
+  A fixed array of numbers (`[f64; 2]`) is a tuple, and a list of them a list of tuples.
+- Flat results: a function returning `Vec<f64>` with `flat` and `returns = "<Record>[]"` (its texts from the function
+  `texts` names, joined by `\u001f`) or `"<Record>"` (its fixed fields, then its one list of points) gets the records
+  rebuilt by the facade, without an object built field by field across the boundary. `flatDecoderCode`, `flatOf`,
+  `optionParams` and `moduleApi` are exported for plugins.
+
 ## [0.3.0] - 2026-11-28
 
 ### Added

@@ -27,7 +27,7 @@ anyone maintaining it by hand.
 ## Install
 
 ```sh
-npm install -D wasm-facade@0.3.0   # `npx wasm-facade generate` (or bun, pnpm, yarn)
+npm install -D wasm-facade@0.4.0   # `npx wasm-facade generate` (or bun, pnpm, yarn)
 ```
 
 The generator runs on Node 20+ and on Bun. The package brings the extractor of its own version: prebuilt for macOS,
@@ -114,6 +114,11 @@ own patterns read theirs.
 | the `impl` block of a class | `deps = "map: GeoMap, engine: Engine"` (names and the project's TypeScript types, in order) | `new Layer(map, engine, options)`: its dependencies taken first, typed and required, kept in `protected readonly` fields (below) |
 | `#[wasm_bindgen(getter)]` / `(setter)` | (wasm-bindgen's) | `get radius()` / `set radius(v)`, or `getRadius()` / `setRadius(v)` with `accessors = "methods"` (below) |
 | `pub async fn` | | returns `Promise<…>` |
+| a parameter | `option`, `default = "10"` (a TypeScript literal) | in the function's or the method's last parameter, one options object: `find(text, { count })`, passed on as `options.count ?? 10` |
+| a parameter | `ts = "[lon: number, lat: number]"` | that parameter typed so |
+| a function returning a `JsValue` | `returns = "Place[]"` | a list of the record, each element checked |
+| a function returning `Vec<f64>` | `flat`, `returns = "Place[]"` or `"Route"`, `texts = "<export>"` | the record rebuilt from the numbers: a list (each record its fields' numbers in order: numbers, `[f64; N]`, a union by its place; its `String`s read from the joined texts `texts` gives, separated by `\u001f`), or one record (its fixed fields, then its one `Vec<[f64; N]>` taking the numbers left); no object built field by field across the boundary |
+| any declaration | `module = "<name>"` | written by the target whose `module` is that name (below), not by the others |
 | a `js_sys::Function` parameter | `callback = "(row: number) => boolean"` | that parameter typed so |
 | a method taking a listener | `event = "progress"`, `payload = "number"` | `on('progress', listener)`, returning what stops it |
 | a method `(key, name, value)` | `keyed = "Levels"` (an `options` struct, its defaults; or a `record`), `emits` | `setLevelsProperty(key, name, value)`, returning the class, and `getLevelsProperty(key, name)`: each key's properties held by the facade (the value kept, then the call made), typed by the struct's fields; `emits` gives `{ key, name, value }` |
@@ -168,6 +173,14 @@ from the same `api.json`:
 | `python-reference` | the Python reference (`docs/python.md`; `title`, `types`) | |
 
 The targets reading settings take `call_key`, the key naming their call (`call` by default).
+
+A built-in target may run several times, each table naming it with `builtin` (`[targets.services] builtin =
+"typescript"`). The `typescript` target writes a module loaded apart with `module = "<name>"` (its declarations only),
+`load = "src/services.ts#loadServices"` (an export resolving to the wasm-bindgen module) and optionally `ready =
+"src/services.ts#servicesReady"` (an export giving the module at once when it is loaded, else `undefined`): each function
+is `async`, gets the module from `ready` or awaits `load`, and the facade imports the module's types only. A union
+there maps to the module's enum only where a function takes it; one a flat record holds is written with its values
+in order.
 
 ### Accessors: properties or methods
 

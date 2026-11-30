@@ -44,7 +44,7 @@ export const targetsOf = async (config: Config): Promise<{ target: Target; conte
     const plugin = options.plugin;
     const target = plugin
       ? ((await import(pathToFileURL(pluginPath(config.root, plugin)).href)) as { default?: unknown }).default
-      : BUILT_IN[name];
+      : BUILT_IN[typeof options.builtin === 'string' ? options.builtin : name];
 
     if (!isTarget(target))
       throw new Error(

@@ -18,6 +18,7 @@ import {
   events,
   functions,
   hosts,
+  moduleApi,
   options,
   records,
   returned,
@@ -817,4 +818,123 @@ test('the example repository, a repository of its own, is as its declarations ma
 
   assert.equal(result.stderr, '');
   assert.ok(result.stdout.includes('every target as declared'));
+});
+
+/** A module loaded apart: its functions' options, a list of records checked, two results crossing flat */
+const services = checkedApi({
+  schema: 1,
+  calls: {},
+  items: [
+    {
+      kind: 'enum',
+      name: 'Kind',
+      doc: '',
+      api: { union: true, module: 'services' },
+      variants: [
+        { name: 'Address', doc: '' },
+        { name: 'Place', doc: '' },
+      ],
+    },
+    {
+      kind: 'struct',
+      name: 'Found',
+      doc: '',
+      api: { record: true, module: 'services' },
+      fields: [field('label', 'String'), field('lon_lat', '[f64; 2]'), field('kind', 'Kind')],
+    },
+    {
+      kind: 'struct',
+      name: 'Trip',
+      doc: '',
+      api: { record: true, module: 'services' },
+      fields: [field('path', 'Vec<[f64; 2]>'), field('length', 'f64')],
+    },
+    {
+      kind: 'struct',
+      name: 'Tag',
+      doc: '',
+      api: { record: true, module: 'services' },
+      fields: [field('name', 'String')],
+    },
+    {
+      kind: 'function',
+      ...method(
+        'find',
+        [
+          ['text', 'String'],
+          ['count', 'u32'],
+          ['near', 'Option<String>'],
+        ],
+        {
+          function: true,
+          module: 'services',
+          flat: true,
+          texts: 'texts',
+          returns: 'Found[]',
+        },
+      ),
+      params: [
+        { name: 'text', type: 'String' },
+        { name: 'count', type: 'u32', api: { option: true, default: '10' } },
+        { name: 'near', type: 'Option<String>', api: { option: true } },
+      ],
+    },
+    {
+      kind: 'function',
+      ...method('trip', [], { function: true, module: 'services', flat: true, returns: 'Trip' }),
+    },
+    { kind: 'function', ...method('tags', [], { function: true, module: 'services', returns: 'Tag[]' }) },
+    { kind: 'function', ...method('elsewhere', [], { function: true }) },
+  ],
+});
+
+test('a module loaded apart: its functions awaiting its loader, options at their defaults, flat results rebuilt, lists of records checked', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wasm-facade-'));
+  const config = { wasm: './wasm.js', types: {} } as unknown as Config;
+  const module = [
+    'export const asked = [];',
+    'export const find = (...args) => { asked.push(args); return Float64Array.of(1, 2, 0, 3, 4, 1); };',
+    "export const texts = () => 'a\\u001fb';",
+    'export const trip = () => Float64Array.of(42, 0, 1, 2, 3);',
+    "export const tags = () => [{ name: 'x' }];",
+  ].join('\n');
+
+  writeFileSync(join(dir, 'wasm.js'), module);
+  writeFileSync(
+    join(dir, 'loader.ts'),
+    "import * as wasm from './wasm.js';\nexport const load = async () => wasm;\nexport const ready = () => undefined;\n",
+  );
+  writeFileSync(
+    join(dir, 'api.ts'),
+    facade(moduleApi(services, 'services'), config, 'api.ts', {
+      load: { path: 'loader.ts', name: 'load' },
+      ready: { path: 'loader.ts', name: 'ready' },
+    }),
+  );
+
+  const text = readFileSync(join(dir, 'api.ts'), 'utf8');
+  const wasm = (await import(join(dir, 'wasm.js'))) as { asked: unknown[][] };
+  const api = await import(join(dir, 'api.ts'));
+
+  // Only the module's declarations; its functions async, the module's type imported, not the module
+  assert.ok(!text.includes('elsewhere'));
+  assert.ok(text.includes("import type * as Wasm from './wasm.js';"));
+  assert.deepEqual(await api.find('rivoli'), [
+    { label: 'a', lonLat: [1, 2], kind: 'address' },
+    { label: 'b', lonLat: [3, 4], kind: 'place' },
+  ]);
+  await api.find('rivoli', { count: 3, near: 'paris' });
+  assert.deepEqual(wasm.asked, [
+    ['rivoli', 10, undefined],
+    ['rivoli', 3, 'paris'],
+  ]);
+  assert.deepEqual(await api.trip(), {
+    length: 42,
+    path: [
+      [0, 1],
+      [2, 3],
+    ],
+  });
+  assert.deepEqual(await api.tags(), [{ name: 'x' }]);
+  assert.equal(tsTypeOf(services, 'Vec<Tag>'), 'Tag[]');
 });

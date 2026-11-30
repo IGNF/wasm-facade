@@ -37,7 +37,9 @@ const signature = (api: Api, types: Types, sig: Signature): string => {
       }),
     ),
   ];
-  const returns = returned(api, sig) ?? (sig.returns ? pyTypeOf(api, sig.returns, types) : 'None');
+  const returns =
+    returned(api, sig)?.replace(/^(\w+)\[\]$/, 'list[$1]') ??
+    (sig.returns ? pyTypeOf(api, sig.returns, types) : 'None');
 
   return `\`${snake(camel(sig.export))}(${params.join(', ')})\` → \`${sig.async ? `Awaitable[${returns}]` : returns}\``;
 };
