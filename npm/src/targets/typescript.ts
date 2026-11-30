@@ -14,6 +14,7 @@ import {
   lowerFirst,
   type Signature,
   structOf,
+  text,
   tsDoc,
   tsTypeOf,
 } from '../model.ts';
@@ -26,13 +27,17 @@ import {
   converters,
   eventsName,
   eventsOf,
+  type Flat,
+  flatOf,
   functions,
   type Host,
   type HostEvents,
   type HostMethod,
   hosts,
   type Keyed,
+  moduleApi,
   type Options,
+  optionParams,
   options,
   records,
   returned,
@@ -59,7 +64,7 @@ const param = (
   api: Api,
   config: Config,
   sig: { api: Declared['api'] },
-  p: { name: string; type: string },
+  p: { name: string; type: string; api?: Declared['api'] },
   callback?: string,
   value?: string,
 ) => {
@@ -70,6 +75,7 @@ const param = (
 
   if (convert)
     return { name, type: `Parameters<typeof convert.${convert}>[0]`, passed: `convert.${convert}(${given})` };
+  if (typeof p.api?.ts === 'string') return { name, type: p.api.ts, passed: given };
   if (union) return { name, type: union.name, passed: `${unionValues(union)}[${given}]` };
   if (callback && /Function$/.test(p.type)) return { name, type: callback, passed: given };
 
@@ -77,7 +83,7 @@ const param = (
 };
 
 /** A signature's parameters as declared and as passed on: those a record `takes` given as one object of it, in the
- * place of its first */
+ * place of its first; those marked `option` in one options object last, each at its `default` */
 const paramsOf = (
   api: Api,
   config: Config,
@@ -88,8 +94,9 @@ const paramsOf = (
   const declared: string[] = [];
   const passed: string[] = [];
   const placed = new Set<string>();
+  const { positional, options: optional } = optionParams(sig.params);
 
-  for (const p of sig.params) {
+  for (const p of positional) {
     const group = groups.find((g) => g.fields.includes(p.name));
     const one = param(api, config, sig, p, callback, group && `${group.name}.${camel(p.name)}`);
 
@@ -99,6 +106,19 @@ const paramsOf = (
       declared.push(`${group.name}: ${group.record}`);
     }
     passed.push(one.passed);
+  }
+  if (optional.length) {
+    const fields = optional.map((p) => param(api, config, sig, p, callback, `options.${camel(p.name)}`));
+
+    declared.push(`options: { ${fields.map((f) => `${f.name}?: ${f.type}`).join('; ')} } = {}`);
+    optional.forEach((p, i) => {
+      const fallback = text(p.api?.default);
+      const one = fields[i] as (typeof fields)[number];
+
+      passed.push(
+        fallback ? one.passed.replace(`options.${one.name}`, `(options.${one.name} ?? ${fallback})`) : one.passed,
+      );
+    });
   }
 
   return { declared, passed };
@@ -111,26 +131,138 @@ const result = (api: Api, config: Config, sig: Signature): { type: string; wrap:
 
   if (convert && record) throw new Error(`wasm-facade: ${sig.name} has both result and returns`);
 
+  const flat = flatOf(api, sig);
   const plain = sig.returns === null ? 'void' : tsTypeOf(api, sig.returns, config.types);
   const type = convert ? `ReturnType<typeof convert.${convert}>` : (record ?? plain);
-  const through = convert ? `convert.${convert}` : record && checkedName(record);
+  const listed = record?.endsWith('[]') ? record.slice(0, -2) : undefined;
+  const checker = listed
+    ? `(value: unknown) => checkedList(value, ${checkedName(listed)})`
+    : record && checkedName(record);
+  const rebuilt = flat ? flatThrough(flat) : checker;
+  const through = convert ? `convert.${convert}` : rebuilt;
 
   if (sig.async) return { type: `Promise<${type}>`, wrap: (call) => (through ? `${call}.then(${through})` : call) };
 
-  return { type, wrap: (call) => (through ? `${through}(${call})` : call) };
+  // An arrow function called in place is in parentheses
+  const callee = through?.includes('=>') ? `(${through})` : through;
+
+  return { type, wrap: (call) => (callee ? `${callee}(${call})` : call) };
 };
+
+/** What rebuilds a flat result from the module's numbers (and texts, read from it right after) */
+const flatThrough = (flat: Flat): string =>
+  `(numbers: Float64Array) => ${decoderName(flat)}(numbers${flat.texts ? `, wasm.${flat.texts}()` : ''})`;
+
+const decoderName = (flat: Flat): string => `${lowerFirst(flat.record)}${flat.list ? 's' : ''}Of`;
+
+/** `at` moved `by` places, as plainly as it reads */
+const plus = (at: string, by: number): string => {
+  if (by === 0) return at;
+
+  return at === '0' ? String(by) : `${at} + ${by}`;
+};
+
+/** How many numbers a field crosses as, and the expression rebuilding it from `v` at `at` (a text: `textAt`) */
+const flatField = (api: Api, rust: string, at: string, textAt: string): { width: number; value: string } => {
+  const tuple = /^\[f64;\s*(\d+)\]$/.exec(rust)?.[1];
+
+  if (rust === 'String') return { width: 0, value: textAt };
+  if (['f64', 'f32', 'u32', 'i32', 'u16', 'u8'].includes(rust)) return { width: 1, value: `v[${at}] as number` };
+  if (tuple) {
+    const items = Array.from({ length: Number(tuple) }, (_, i) => `v[${plus(at, i)}] as number`);
+
+    return { width: Number(tuple), value: `[${items.join(', ')}]` };
+  }
+
+  const union = unions(api).find((u) => u.name === rust);
+
+  if (union) return { width: 1, value: `${unionList(union)}[v[${at}] as number] as ${union.name}` };
+  throw new Error(`wasm-facade: a ${rust} does not cross flat (numbers, [f64; N], a union, a String)`);
+};
+
+/**
+ * The function rebuilding a flat result (`flat`): a list of records, each its fields' numbers in their order and its
+ * texts in the joined texts, or one record, its fixed fields' numbers then its one list of points (`Vec<[f64; N]>`)
+ * taking the numbers left. For a plugin writing its own calls
+ */
+export const flatDecoderCode = (api: Api, flat: Flat): string[] => {
+  const fields = structOf(api, flat.record).fields ?? [];
+
+  if (flat.list) {
+    const texts = fields.filter((f) => f.type === 'String').length;
+    let width = 0;
+    let textIndex = 0;
+    const built = fields.map((f) => {
+      const textAt = `texts[${plus(texts === 1 ? 'i' : `i * ${texts}`, textIndex)}] ?? ''`;
+      const field = flatField(api, f.type, plus('i * WIDTH', width), textAt);
+
+      if (f.type === 'String') textIndex += 1;
+      width += field.width;
+
+      return `${camel(f.name)}: ${field.value}`;
+    });
+
+    return [
+      `/** ${flat.record}s from the numbers${texts ? ' and texts' : ''} the module wrote */`,
+      `const ${decoderName(flat)} = (v: Float64Array${texts ? ', joined: string' : ''}): ${flat.record}[] => {`,
+      `  const WIDTH = ${width};`,
+      ...(texts ? ["  const texts = joined.split('\\u001f');"] : []),
+      '',
+      `  return Array.from({ length: v.length / WIDTH }, (_, i) => ({ ${built.join(', ')} }));`,
+      '};',
+      '',
+    ];
+  }
+
+  const fixed = fields.filter((f) => !f.type.startsWith('Vec<'));
+  const list = fields.find((f) => f.type.startsWith('Vec<'));
+  const point = Number(/^Vec<\[f64;\s*(\d+)\]>$/.exec(list?.type ?? '')?.[1] ?? Number.NaN);
+  let width = 0;
+  const built = fixed.map((f) => {
+    const field = flatField(api, f.type, String(width), "''");
+
+    width += field.width;
+
+    return `${camel(f.name)}: ${field.value}`;
+  });
+
+  if (list && Number.isNaN(point)) throw new Error(`wasm-facade: ${flat.record}.${list.name} is not a list of points`);
+  if (list) {
+    const items = Array.from({ length: point }, (_, i) => `v[${plus(`${width} + j * ${point}`, i)}] as number`);
+
+    built.push(
+      `${camel(list.name)}: Array.from({ length: (v.length - ${width}) / ${point} }, (_, j): [${Array(point).fill('number').join(', ')}] => [${items.join(', ')}])`,
+    );
+  }
+
+  return [
+    `/** A ${flat.record} from the numbers the module wrote */`,
+    `const ${decoderName(flat)} = (v: Float64Array): ${flat.record} => ({ ${built.join(', ')} });`,
+    '',
+  ];
+};
+
+/** A union's values in their order, as a number crosses for one in a flat result */
+const unionList = (u: Union): string => `${lowerFirst(u.name)}List`;
 
 /** The checker of a record returned by the wasm module */
 const checkedName = (record: string): string => `checked${record}`;
 
-const unionCode = (u: Union): string[] => [
+/** A union: its type; the module's enum of each value where the module takes one (`passed`), their order where a flat
+ * result holds one (`listed`) */
+const unionCode = (u: Union, passed: boolean, listed: boolean): string[] => [
   tsDoc(u.doc),
   `export type ${u.name} = ${u.values.map((v) => `'${v.value}'`).join(' | ')};`,
   '',
-  `const ${unionValues(u)} = {`,
-  ...u.values.map((v) => `  ${v.value}: wasm.${u.name}.${v.variant},`),
-  `} as const satisfies Record<${u.name}, wasm.${u.name}>;`,
-  '',
+  ...(passed
+    ? [
+        `const ${unionValues(u)} = {`,
+        ...u.values.map((v) => `  ${v.value}: wasm.${u.name}.${v.variant},`),
+        `} as const satisfies Record<${u.name}, wasm.${u.name}>;`,
+        '',
+      ]
+    : []),
+  ...(listed ? [`const ${unionList(u)} = [${u.values.map((v) => `'${v.value}'`).join(', ')}] as const;`, ''] : []),
 ];
 
 const optionsCode = (api: Api, config: Config, o: Options): string[] => [
@@ -149,7 +281,14 @@ const optionsCode = (api: Api, config: Config, o: Options): string[] => [
   '',
 ];
 
-const functionCode = (api: Api, config: Config, f: Declared): string[] => {
+/** A module loaded apart: its loader (`load`, resolving to the module) and, if it has one, what gives the module at once
+ * when it is ready (`ready`), each a module's export (`path#name`) */
+export interface Loaded {
+  load: { path: string; name: string };
+  ready: { path: string; name: string } | undefined;
+}
+
+const functionCode = (api: Api, config: Config, f: Declared, loaded?: Loaded): string[] => {
   const sig: Signature = {
     name: f.name,
     export: f.export ?? f.name,
@@ -161,12 +300,26 @@ const functionCode = (api: Api, config: Config, f: Declared): string[] => {
     api: f.api,
   };
   const params = paramsOf(api, config, sig);
-  const out = result(api, config, sig);
+  const out = result(api, config, { ...sig, async: false });
+
+  if (loaded) {
+    return [
+      tsDoc(f.doc),
+      `export const ${camel(sig.export)} = async (${params.declared.join(', ')}): Promise<${out.type}> => {`,
+      `  const wasm = ${loaded.ready ? `${loaded.ready.name}() ?? ` : ''}(await ${loaded.load.name}());`,
+      '',
+      `  return ${out.wrap(`${sig.async ? 'await ' : ''}wasm.${sig.export}(${params.passed.join(', ')})`)};`,
+      '};',
+      '',
+    ];
+  }
+
+  const awaited = result(api, config, sig);
 
   return [
     tsDoc(f.doc),
-    `export const ${camel(sig.export)} = (${params.declared.join(', ')}): ${out.type} =>`,
-    `  ${out.wrap(`wasm.${sig.export}(${params.passed.join(', ')})`)};`,
+    `export const ${camel(sig.export)} = (${params.declared.join(', ')}): ${awaited.type} =>`,
+    `  ${awaited.wrap(`wasm.${sig.export}(${params.passed.join(', ')})`)};`,
     '',
   ];
 };
@@ -657,8 +810,17 @@ const hostCode = (api: Api, config: Config, h: Host): string[] => {
   ];
 };
 
-/** The facade's text */
-export const facade = (api: Api, config: Config, out: string): string => {
+/** A record list's checker: each element checked, its place named */
+const listCode = [
+  '/** A list the wasm module returned, each element checked */',
+  'const checkedList = <T>(value: unknown, checked: (v: unknown, at: string) => T): T[] =>',
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the generated code's template
+  "  Array.isArray(value) ? value.map((v, i) => checked(v, `[${i}]`)) : mismatch('the result', 'a list', value);",
+  '',
+];
+
+/** The facade's text; `loaded`: the module is loaded apart, each function awaiting it (`load`) */
+export const facade = (api: Api, config: Config, out: string, loaded?: Loaded): string => {
   const wasm = config.wasm ?? './pkg/index.js';
   const signatures = [...functions(api), ...classes(api).flatMap((c) => c.methods)];
   const usesConverters = signatures.some(
@@ -667,7 +829,26 @@ export const facade = (api: Api, config: Config, out: string): string => {
   const keeps = classes(api).some(
     (c) => c.keyed.length > 0 || c.kept.some((k) => !primitive(api, tsTypeOf(api, k.rust, config.types))),
   );
-  const checked = new Set(signatures.flatMap((s) => [...recordsIn(api, returned(api, s) ?? '')]));
+  const checked = new Set(
+    signatures.flatMap((s) =>
+      flatOf(api, s) ? [] : [...recordsIn(api, (returned(api, s) ?? '').replace(/\[\]$/, ''))],
+    ),
+  );
+  const listsChecked = signatures.some((s) => !flatOf(api, s) && returned(api, s)?.endsWith('[]'));
+  const flats = [
+    ...new Map(
+      signatures.flatMap((s) => {
+        const flat = flatOf(api, s);
+
+        return flat ? [[`${flat.record} ${flat.list}`, flat] as const] : [];
+      }),
+    ).values(),
+  ];
+  if (loaded && classes(api).length) throw new Error('wasm-facade: a module loaded apart has functions, not classes');
+  // The unions the module takes (their enum: all of them, but in a module loaded apart those of its parameters), and
+  // those a flat result holds (their order)
+  const passedTypes = new Set(signatures.flatMap((s) => (s.params ?? []).map((p) => p.type.replace(/^&/, ''))));
+  const listedTypes = new Set(flats.flatMap((f) => (structOf(api, f.record).fields ?? []).map((field) => field.type)));
   // The records of typed arrays taken as parameters: their buffers listed, to transfer them
   const transferred = new Set(
     signatures.flatMap((s) => taken(api, { ...s, params: s.params ?? [] }).map((t) => t.record)),
@@ -684,10 +865,12 @@ export const facade = (api: Api, config: Config, out: string): string => {
 
   const body = joined([
     ...(keeps ? keptCode : []),
-    ...(checked.size ? mismatchCode : []),
-    ...unions(api).flatMap(unionCode),
+    ...(checked.size || listsChecked ? mismatchCode : []),
+    ...(listsChecked ? listCode : []),
+    ...unions(api).flatMap((u) => unionCode(u, !loaded || passedTypes.has(u.name), listedTypes.has(u.name))),
     ...options(api).flatMap((o) => optionsCode(api, config, o)),
-    ...functions(api).flatMap((f) => functionCode(api, config, f)),
+    ...flats.flatMap((f) => flatDecoderCode(api, f)),
+    ...functions(api).flatMap((f) => functionCode(api, config, f, loaded)),
     ...classes(api).flatMap((c) => classCode(api, config, c)),
     ...records(api).flatMap((r) => [
       ...recordCode(api, config, r),
@@ -704,18 +887,43 @@ export const facade = (api: Api, config: Config, out: string): string => {
       ? [`import * as convert from '${specifier(out, config.converters)}';`]
       : []),
     ...typeImports(config, out, body),
-    `import * as wasm from '${wasm}';`,
+    ...(loaded
+      ? [
+          ...[...new Set([loaded.load.path, ...(loaded.ready ? [loaded.ready.path] : [])])].map(
+            (path) =>
+              `import { ${[loaded.load, loaded.ready]
+                .filter((e) => e?.path === path)
+                .map((e) => e?.name)
+                .join(', ')} } from '${specifier(out, path)}';`,
+          ),
+          `import type * as Wasm from '${wasm}';`,
+        ]
+      : [`import * as wasm from '${wasm}';`]),
     '',
     body,
   ]);
+};
+
+/** A module's export named `path#name` (`src/loader.ts#loadFilters`) */
+const exportOf = (text: string, key: string): { path: string; name: string } => {
+  const [path, name] = text.split('#');
+
+  if (!path || !name) throw new Error(`wasm-facade: the typescript target's ${key} is "path#name", not ${text}`);
+
+  return { path, name };
 };
 
 export const typescript: Target = {
   name: 'typescript',
   outputs: ({ api, config, options: own }: Context): Output[] => {
     const out = option(own, 'out', 'src/api.ts');
+    // A module loaded apart: its declarations alone (`module`), its functions awaiting its loader (`load`, `ready`)
+    const module = typeof own.module === 'string' ? own.module : undefined;
+    const load = typeof own.load === 'string' ? exportOf(own.load, 'load') : undefined;
+    const ready = typeof own.ready === 'string' ? exportOf(own.ready, 'ready') : undefined;
+    const scoped = module ? moduleApi(api, module) : api;
 
-    return [{ path: out, text: facade(api, config, out) }];
+    return [{ path: out, text: facade(scoped, config, out, load ? { load, ready } : undefined) }];
   },
 };
 

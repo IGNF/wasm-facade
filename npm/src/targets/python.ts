@@ -86,7 +86,7 @@ const paramType = (api: Api, types: Types, sig: { api: Signature['api'] }, p: Si
 
 /** A result's hint: the record it `returns`, else its type's */
 const returnType = (api: Api, types: Types, sig: Signature): string =>
-  returned(api, sig) ?? (sig.returns ? pyTypeOf(api, sig.returns, types) : 'None');
+  returned(api, sig)?.replace(/^(\w+)\[\]$/, 'list[$1]') ?? (sig.returns ? pyTypeOf(api, sig.returns, types) : 'None');
 
 /** A method handing its call on by the facade's name: the parameters a record `takes` given as one dict of it */
 const method = (api: Api, types: Types, sig: Signature, name = snake(camel(sig.export))): string[] => {

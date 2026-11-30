@@ -40,6 +40,8 @@ export {
   events,
   eventsName,
   eventsOf,
+  type Flat,
+  flatOf,
   functions,
   type Host,
   type HostEvent,
@@ -47,8 +49,10 @@ export {
   type HostMethod,
   type HostParam,
   hosts,
+  moduleApi,
   type OptionField,
   type Options,
+  optionParams,
   options,
   type RecordField,
   records,
@@ -62,4 +66,5 @@ export { pluginPath } from './plugin.ts';
 export { extract, type Report, type RunOptions, readApi, run, targetsOf } from './run.ts';
 export { fresh, inputsOf, modulesOf, stamp } from './stamp.ts';
 export { type Context, type Output, option, type Target } from './target.ts';
+export { flatDecoderCode, type Loaded } from './targets/typescript.ts';
 export { VERSION } from './version.ts';
